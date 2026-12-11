@@ -1,0 +1,2068 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>逆推式專案甘特圖與排程產生器 | Backward Gantt Planner</title>
+  <!-- 載入 Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- 載入 Google Fonts: Inter 與 Noto Sans TC -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <!-- 載入 Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Noto Sans TC', 'sans-serif'],
+          },
+          colors: {
+            slate: {
+              850: '#172033',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* 自訂捲軸與週末/休假日斜線網底樣式 */
+    body {
+      font-family: 'Inter', 'Noto Sans TC', sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+
+    /* 休假日與週末灰色斜線紋理 */
+    .holiday-hatch {
+      background-color: rgba(241, 245, 249, 0.85);
+      background-image: repeating-linear-gradient(
+        -45deg,
+        transparent,
+        transparent 5px,
+        rgba(203, 213, 225, 0.45) 5px,
+        rgba(203, 213, 225, 0.45) 10px
+      );
+    }
+
+    .weekend-hatch {
+      background-color: rgba(248, 250, 252, 0.85);
+      background-image: repeating-linear-gradient(
+        -45deg,
+        transparent,
+        transparent 6px,
+        rgba(226, 232, 240, 0.5) 6px,
+        rgba(226, 232, 240, 0.5) 12px
+      );
+    }
+
+    /* 甘特圖橫條互動樣式 */
+    .gantt-bar {
+      transition: box-shadow 0.15s ease, transform 0.1s ease;
+      user-select: none;
+      touch-action: none;
+    }
+    .gantt-bar:hover {
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
+      z-index: 25 !important;
+    }
+    .gantt-bar.dragging {
+      opacity: 0.92;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.25);
+      z-index: 40 !important;
+      cursor: grabbing !important;
+    }
+
+    /* 左右拉動手把 */
+    .resize-handle {
+      opacity: 0;
+      transition: opacity 0.15s ease, background-color 0.15s ease;
+    }
+    .gantt-bar:hover .resize-handle,
+    .gantt-bar.dragging .resize-handle {
+      opacity: 1;
+    }
+
+    /* 自訂細緻捲軸 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #f1f5f9;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+
+    /* 日期輸入框美化 */
+    input[type="date"]::-webkit-calendar-picker-indicator {
+      cursor: pointer;
+      opacity: 0.65;
+    }
+    input[type="date"]::-webkit-calendar-picker-indicator:hover {
+      opacity: 1;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col overflow-x-hidden">
+
+  <!-- 頂部導覽列與全域工具列 -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-40 shadow-sm">
+    <div class="max-w-[1920px] mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <!-- 品牌與標題 -->
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center text-white shadow-md shadow-indigo-200 shrink-0">
+          <i data-lucide="calendar-clock" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base sm:text-lg font-bold text-slate-900 tracking-tight">逆推式專案甘特圖排程器</h1>
+            <span class="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-100">
+              Backward Scheduler
+            </span>
+          </div>
+          <p class="text-xs text-slate-500 hidden sm:block">由 Final Deadline 自動回推工作日・支援拖曳微調與休假日排除</p>
+        </div>
+      </div>
+
+      <!-- 核心操作按鈕群 -->
+      <div class="flex flex-wrap items-center gap-2">
+        <!-- 新增專案項目 -->
+        <button id="btnAddProject" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white text-xs sm:text-sm font-semibold shadow-sm transition cursor-pointer">
+          <i data-lucide="folder-plus" class="w-4 h-4"></i>
+          <span>新增專案項目</span>
+        </button>
+
+        <!-- 休假日管理 -->
+        <button id="btnOpenHolidays" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs sm:text-sm font-medium transition cursor-pointer">
+          <i data-lucide="palm-tree" class="w-4 h-4 text-amber-600"></i>
+          <span>休假日設定</span>
+          <span id="holidayBadgeCount" class="ml-0.5 px-1.5 py-0.2 rounded-full text-xs font-bold bg-amber-200/80 text-amber-900">0</span>
+        </button>
+
+        <!-- 全部重新逆推 -->
+        <button id="btnRecalcAll" title="依據各專案 Final Deadline 重新回推所有步驟" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs sm:text-sm font-medium transition cursor-pointer">
+          <i data-lucide="rotate-ccw" class="w-4 h-4 text-slate-500"></i>
+          <span class="hidden md:inline">全部重新逆推</span>
+        </button>
+
+        <!-- 視圖配置切換 (左右分割 / 上下寬版) -->
+        <div class="hidden lg:flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
+          <button id="btnLayoutSplit" class="px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition cursor-pointer bg-white text-slate-900 shadow-sm" title="左右分割檢視">
+            <i data-lucide="columns-2" class="w-3.5 h-3.5"></i>
+            <span>左右分割</span>
+          </button>
+          <button id="btnLayoutStack" class="px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition cursor-pointer text-slate-600 hover:text-slate-900" title="上下寬版甘特圖">
+            <i data-lucide="rows-2" class="w-3.5 h-3.5"></i>
+            <span>上下寬版</span>
+          </button>
+        </div>
+
+        <!-- 資料管理下拉選單 -->
+        <div class="relative" id="dataMenuWrapper">
+          <button id="btnDataMenu" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs sm:text-sm font-medium transition cursor-pointer">
+            <i data-lucide="database" class="w-4 h-4 text-slate-500"></i>
+            <span class="hidden sm:inline">匯出 / 資料</span>
+            <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-slate-400"></i>
+          </button>
+
+          <div id="dataMenuDropdown" class="hidden absolute right-0 mt-2 w-56 rounded-2xl bg-white shadow-xl border border-slate-200 py-1.5 z-50 text-sm">
+            <button id="btnExportCSV" class="w-full px-4 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer">
+              <i data-lucide="file-spreadsheet" class="w-4 h-4 text-emerald-600"></i>
+              <span>匯出 CSV 排程報表</span>
+            </button>
+            <button id="btnExportJSON" class="w-full px-4 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer">
+              <i data-lucide="download" class="w-4 h-4 text-indigo-600"></i>
+              <span>匯出 JSON 專案備份</span>
+            </button>
+            <label class="w-full px-4 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer">
+              <i data-lucide="upload" class="w-4 h-4 text-sky-600"></i>
+              <span>匯入 JSON 備份檔</span>
+              <input type="file" id="inputImportJSON" accept=".json" class="hidden" />
+            </label>
+            <div class="my-1 border-t border-slate-100"></div>
+            <button id="btnLoadDemo" class="w-full px-4 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer">
+              <i data-lucide="sparkles" class="w-4 h-4 text-amber-500"></i>
+              <span>載入預設範例專案</span>
+            </button>
+            <button id="btnClearAll" class="w-full px-4 py-2 text-left text-rose-600 hover:bg-rose-50 flex items-center gap-2.5 cursor-pointer">
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+              <span>清空所有資料</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- 提示通知條 (Toast Container) -->
+  <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- 主工作區：支援左右分割 (lg:flex-row) 或 上下寬版 (flex-col) -->
+  <main id="mainWorkspace" class="flex-1 max-w-[1920px] w-full mx-auto p-3 sm:p-5 flex flex-col lg:flex-row gap-4 sm:gap-5">
+
+    <!-- 左側/上方：專案項目與逆推步驟明細表 -->
+    <section id="editorPane" class="w-full lg:w-[44%] xl:w-[42%] flex flex-col gap-4 shrink-0">
+      <!-- 摘要統計與說明列 -->
+      <div class="bg-white rounded-2xl border border-slate-200/90 p-3.5 sm:p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-4">
+          <div>
+            <span class="text-xs text-slate-500 block">專案項目數</span>
+            <span id="statProjects" class="text-lg font-bold text-slate-900">0</span>
+          </div>
+          <div class="h-7 w-px bg-slate-200"></div>
+          <div>
+            <span class="text-xs text-slate-500 block">總步驟數</span>
+            <span id="statSteps" class="text-lg font-bold text-slate-900">0</span>
+          </div>
+          <div class="h-7 w-px bg-slate-200"></div>
+          <div>
+            <span class="text-xs text-slate-500 block">休假日排除</span>
+            <span id="statHolidays" class="text-lg font-bold text-amber-600">0 天</span>
+          </div>
+        </div>
+        <div class="text-xs text-slate-500 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200/70">
+          💡 修改步驟天數或 Final Deadline 會自動回推，手動改日期則自動鎖定該步驟
+        </div>
+      </div>
+
+      <!-- 專案卡片列表容器 -->
+      <div id="projectsListContainer" class="flex flex-col gap-4">
+        <!-- 由 JS 動態渲染各專案與步驟表格 -->
+      </div>
+    </section>
+
+    <!-- 右側/下方：互動式視覺化甘特圖時間軸 -->
+    <section id="ganttPane" class="w-full lg:flex-1 flex flex-col bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden min-h-[520px]">
+      <!-- 甘特圖控制標頭 -->
+      <div class="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
+        <div class="flex items-center gap-2.5">
+          <div class="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+            <i data-lucide="gantt-chart" class="w-4 h-4"></i>
+          </div>
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">視覺化排程甘特圖</h2>
+            <p class="text-[11px] text-slate-500">直接拖曳色塊移動排程，或拉動色塊左右邊緣調整起訖日</p>
+          </div>
+        </div>
+
+        <!-- 圖例與縮放控制 -->
+        <div class="flex flex-wrap items-center gap-3">
+          <!-- 圖例 -->
+          <div class="hidden sm:flex items-center gap-3 text-xs text-slate-600 mr-1">
+            <span class="inline-flex items-center gap-1.5">
+              <span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>今天
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="w-3.5 h-3.5 rounded border border-slate-300 weekend-hatch inline-block"></span>週末
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="w-3.5 h-3.5 rounded border border-amber-300 holiday-hatch inline-block"></span>休假日
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <i data-lucide="flag" class="w-3.5 h-3.5 text-rose-600"></i>Final Deadline
+            </span>
+          </div>
+
+          <!-- 定位到今天 -->
+          <button id="btnScrollToday" class="px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-medium transition cursor-pointer">
+            定位今天
+          </button>
+
+          <!-- 日/週檢視縮放 -->
+          <div class="inline-flex items-center bg-slate-200/70 p-0.5 rounded-xl">
+            <button id="btnZoomDay" class="px-3 py-1 rounded-lg text-xs font-semibold bg-white text-indigo-700 shadow-sm transition cursor-pointer">
+              日檢視
+            </button>
+            <button id="btnZoomWeek" class="px-3 py-1 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 transition cursor-pointer">
+              週檢視
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 甘特圖捲動視窗 -->
+      <div id="ganttScrollContainer" class="relative flex-1 overflow-auto select-none">
+        <div id="ganttCanvasWrapper" class="relative min-w-full">
+          <!-- 由 JS 動態產生甘特圖網格、日期標頭、固定左側欄與色塊 -->
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 拖曳時的即時浮動日期提示框 (Tooltip) -->
+  <div id="dragTooltip" class="fixed hidden z-50 pointer-events-none bg-slate-900/95 text-white text-xs rounded-xl px-3 py-2 shadow-xl border border-slate-700 backdrop-blur-sm">
+    <div id="dragTooltipTitle" class="font-semibold text-indigo-300 mb-0.5"></div>
+    <div id="dragTooltipDates" class="font-mono text-[11px]"></div>
+    <div id="dragTooltipDays" class="text-[11px] text-slate-300 mt-0.5"></div>
+  </div>
+
+  <!-- 點擊色塊快速編輯氣泡彈窗 (Popover / Modal) -->
+  <div id="stepQuickModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span id="qmColorDot" class="w-3.5 h-3.5 rounded-full"></span>
+          <h3 class="font-bold text-slate-900 text-base">編輯步驟排程</h3>
+        </div>
+        <button id="btnCloseQuickModal" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="p-5 flex flex-col gap-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">步驟名稱</label>
+          <input type="text" id="qmStepName" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">開始日 (Start Date)</label>
+            <input type="date" id="qmStartDate" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">截止日 (Deadline)</label>
+            <input type="date" id="qmEndDate" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          </div>
+        </div>
+        <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/80 flex items-center justify-between text-xs">
+          <span class="text-slate-600">實際涵蓋工作日數：</span>
+          <span id="qmWorkingDaysDisplay" class="font-bold text-indigo-700 text-sm">0 個工作日</span>
+        </div>
+      </div>
+      <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2">
+        <button id="btnQmResetStep" class="px-3 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-200/70 transition cursor-pointer">
+          解除手動鎖定並依專案逆推
+        </button>
+        <div class="flex items-center gap-2">
+          <button id="btnCancelQuickModal" class="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-200/70 transition cursor-pointer">
+            取消
+          </button>
+          <button id="btnSaveQuickModal" class="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition cursor-pointer">
+            儲存變更
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 休假日管理彈窗 (Holiday Manager Modal) -->
+  <div id="holidayModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-xl overflow-hidden flex flex-col max-h-[88vh]">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-amber-50/50">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
+            <i data-lucide="palm-tree" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="font-bold text-slate-900 text-base">休假日與連假管理</h3>
+            <p class="text-xs text-slate-500">系統預設跳過週六、週日，並自動避開下列自訂休假日</p>
+          </div>
+        </div>
+        <button id="btnCloseHolidayModal" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <!-- 新增休假日表單 -->
+      <div class="p-5 border-b border-slate-100 bg-slate-50/50">
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+          <div class="sm:col-span-4">
+            <label class="block text-xs font-semibold text-slate-600 mb-1">起始日期</label>
+            <input type="date" id="holStartDate" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+          </div>
+          <div class="sm:col-span-4">
+            <label class="block text-xs font-semibold text-slate-600 mb-1">結束日期 (單日可留空)</label>
+            <input type="date" id="holEndDate" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+          </div>
+          <div class="sm:col-span-4">
+            <label class="block text-xs font-semibold text-slate-600 mb-1">假日名稱 / 備註</label>
+            <input type="text" id="holName" placeholder="例：國慶連假、公司特休" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+          </div>
+        </div>
+        <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <button id="btnLoadSampleHolidays" class="text-xs text-amber-700 hover:text-amber-800 font-medium inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg hover:bg-amber-100/70 transition cursor-pointer">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+            <span>一鍵載入常見連假範例</span>
+          </button>
+          <button id="btnAddHoliday" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-sm transition cursor-pointer">
+            <i data-lucide="plus" class="w-4 h-4"></i>
+            <span>新增休假日</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 已設定休假日清單 -->
+      <div class="p-5 overflow-y-auto flex-1">
+        <div class="flex items-center justify-between mb-2.5">
+          <span class="text-xs font-bold text-slate-700 uppercase tracking-wider">已設定的休假日清單</span>
+          <button id="btnClearHolidays" class="text-xs text-rose-600 hover:underline cursor-pointer">全部清除</button>
+        </div>
+        <div id="holidayListContainer" class="flex flex-col gap-2">
+          <!-- 動態產生 -->
+        </div>
+      </div>
+
+      <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex justify-end">
+        <button id="btnDoneHolidayModal" class="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition cursor-pointer">
+          完成並重新計算排程
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 自訂確認對話框 (取代 window.confirm) -->
+  <div id="confirmModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-sm p-5">
+      <div class="flex items-start gap-3">
+        <div class="w-10 h-10 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+          <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <h4 id="confirmTitle" class="font-bold text-slate-900 text-base">確認操作</h4>
+          <p id="confirmMessage" class="text-xs text-slate-600 mt-1 leading-relaxed"></p>
+        </div>
+      </div>
+      <div class="mt-5 flex justify-end gap-2">
+        <button id="btnConfirmCancel" class="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-100 transition cursor-pointer">取消</button>
+        <button id="btnConfirmOk" class="px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition cursor-pointer">確定執行</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * ============================================================================
+     * 逆推式專案甘特圖與排程產生器 (Backward-Scheduling Gantt Chart Generator)
+     * 核心狀態管理、工作日逆推演算法、DOM 渲染與甘特圖拖曳互動引擎
+     * ============================================================================
+     */
+
+    // 預設質感專案色票清單
+    const PRESET_COLORS = [
+      { name: '靛藍紫', hex: '#4f46e5' },
+      { name: '翡翠綠', hex: '#059669' },
+      { name: '珊瑚橘', hex: '#ea580c' },
+      { name: '莓果粉', hex: '#db2777' },
+      { name: '晴空藍', hex: '#0284c7' },
+      { name: '琥珀金', hex: '#d97706' },
+      { name: '紫羅蘭', hex: '#7c3aed' },
+      { name: '青瓷綠', hex: '#0d9488' },
+    ];
+
+    const STORAGE_KEY = 'backward_gantt_scheduler_v1';
+
+    // 全域應用程式狀態
+    let appState = {
+      projects: [],
+      holidays: [], // [{ date: 'YYYY-MM-DD', name: '假日名稱' }]
+      zoomMode: 'day', // 'day' | 'week'
+      layoutMode: 'split', // 'split' | 'stack'
+    };
+
+    // 快速編輯氣泡框暫存目標
+    let quickEditTarget = { projectId: null, stepId: null };
+
+    // 甘特圖拖曳狀態
+    let dragState = null;
+
+    /**
+     * ============================================================================
+     * 日期處理與逆推排程核心演算法 (純本地 YYYY-MM-DD 字串運算，避免時區偏差)
+     * ============================================================================
+     */
+
+    // 將 Date 物件轉為 'YYYY-MM-DD'
+    function formatDateStr(dateObj) {
+      const y = dateObj.getFullYear();
+      const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+      const d = String(dateObj.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    // 將 'YYYY-MM-DD' 解析為本地午夜 Date 物件
+    function parseDateStr(dateStr) {
+      if (!dateStr) return new Date();
+      const [y, m, d] = dateStr.split('-').map(Number);
+      return new Date(y, m - 1, d, 0, 0, 0, 0);
+    }
+
+    // 日期加減天數 (日曆天)
+    function addCalendarDays(dateStr, deltaDays) {
+      const d = parseDateStr(dateStr);
+      d.setDate(d.getDate() + deltaDays);
+      return formatDateStr(d);
+    }
+
+    // 計算兩個日期相差的日曆天數 (end - start)
+    function diffCalendarDays(startStr, endStr) {
+      const s = parseDateStr(startStr);
+      const e = parseDateStr(endStr);
+      return Math.round((e - s) / (1000 * 60 * 60 * 24));
+    }
+
+    // 取得星期幾中文
+    function getWeekdayShort(dateStr) {
+      const days = ['日', '一', '二', '三', '四', '五', '六'];
+      return days[parseDateStr(dateStr).getDay()];
+    }
+
+    // 檢查是否為週末 (週六=6, 週日=0)
+    function isWeekend(dateStr) {
+      const day = parseDateStr(dateStr).getDay();
+      return day === 0 || day === 6;
+    }
+
+    // 取得休假日 Map (dateStr -> holidayName)
+    function getHolidayMap() {
+      const map = new Map();
+      appState.holidays.forEach(h => {
+        map.set(h.date, h.name || '休假日');
+      });
+      return map;
+    }
+
+    // 檢查某日是否為非工作日 (週末或自訂休假日)
+    function isNonWorkingDay(dateStr, holidayMap = getHolidayMap()) {
+      return isWeekend(dateStr) || holidayMap.has(dateStr);
+    }
+
+    // 往前尋找最近的工作日 (包含當日)
+    function getPrevOrSameWorkingDay(dateStr, holidayMap = getHolidayMap()) {
+      let curr = dateStr;
+      let safety = 0;
+      while (isNonWorkingDay(curr, holidayMap) && safety < 365) {
+        curr = addCalendarDays(curr, -1);
+        safety++;
+      }
+      return curr;
+    }
+
+    // 往後尋找最近的工作日 (包含當日)
+    function getNextOrSameWorkingDay(dateStr, holidayMap = getHolidayMap()) {
+      let curr = dateStr;
+      let safety = 0;
+      while (isNonWorkingDay(curr, holidayMap) && safety < 365) {
+        curr = addCalendarDays(curr, 1);
+        safety++;
+      }
+      return curr;
+    }
+
+    /**
+     * 根據截止日 (endDate) 與所需工作天數 (workingDays)，往回推算開始日 (startDate)
+     * 範例：若 endDate 為週五，所需工作天為 1 天，則 startDate 為週五。
+     * 若 endDate 為週五，所需工作天為 3 天，則工作天為 週五、週四、週三 -> startDate 為週三。
+     */
+    function calcStartDateBackward(endDateStr, workingDays, holidayMap = getHolidayMap()) {
+      const daysNeeded = Math.max(1, parseInt(workingDays, 10) || 1);
+      let curr = getPrevOrSameWorkingDay(endDateStr, holidayMap);
+      let counted = 1;
+      let safety = 0;
+      while (counted < daysNeeded && safety < 1000) {
+        curr = addCalendarDays(curr, -1);
+        if (!isNonWorkingDay(curr, holidayMap)) {
+          counted++;
+        }
+        safety++;
+      }
+      return curr;
+    }
+
+    /**
+     * 根據開始日 (startDate) 與所需工作天數 (workingDays)，往後推算截止日 (endDate)
+     */
+    function calcEndDateForward(startDateStr, workingDays, holidayMap = getHolidayMap()) {
+      const daysNeeded = Math.max(1, parseInt(workingDays, 10) || 1);
+      let curr = getNextOrSameWorkingDay(startDateStr, holidayMap);
+      let counted = 1;
+      let safety = 0;
+      while (counted < daysNeeded && safety < 1000) {
+        curr = addCalendarDays(curr, 1);
+        if (!isNonWorkingDay(curr, holidayMap)) {
+          counted++;
+        }
+        safety++;
+      }
+      return curr;
+    }
+
+    /**
+     * 計算兩個日期區間內包含幾個「工作日」
+     */
+    function countWorkingDaysBetween(startStr, endStr, holidayMap = getHolidayMap()) {
+      if (startStr > endStr) return 1;
+      let curr = startStr;
+      let count = 0;
+      let safety = 0;
+      while (curr <= endStr && safety < 1000) {
+        if (!isNonWorkingDay(curr, holidayMap)) {
+          count++;
+        }
+        curr = addCalendarDays(curr, 1);
+        safety++;
+      }
+      return Math.max(1, count);
+    }
+
+    /**
+     * 針對單一專案執行「逆推排程計算」
+     * @param {Object} project 專案物件
+     * @param {Boolean} forceAll 是否強制解除所有步驟的手動鎖定並全部依 Final Deadline 重算
+     */
+    function recalculateProjectSchedule(project, forceAll = false) {
+      if (!project || !project.steps || project.steps.length === 0) return;
+      const holidayMap = getHolidayMap();
+
+      // 從最後一個步驟往前逆推
+      // 游標 cursorEnd 代表「當前步驟最晚必須完成的工作日」
+      let cursorEnd = getPrevOrSameWorkingDay(project.finalDeadline, holidayMap);
+
+      for (let i = project.steps.length - 1; i >= 0; i--) {
+        const step = project.steps[i];
+        if (forceAll) {
+          step.isManual = false;
+        }
+
+        if (step.isManual && step.startDate && step.endDate) {
+          // 若該步驟已手動調整，保留其起訖日，並重新同步其工作天數，且將前一步驟的基準游標往前推至該手動步驟開始日的前一個工作日
+          step.workingDays = countWorkingDaysBetween(step.startDate, step.endDate, holidayMap);
+          cursorEnd = getPrevOrSameWorkingDay(addCalendarDays(step.startDate, -1), holidayMap);
+        } else {
+          // 自動逆推模式
+          const endD = cursorEnd;
+          const startD = calcStartDateBackward(endD, step.workingDays, holidayMap);
+          step.endDate = endD;
+          step.startDate = startD;
+          step.isManual = false;
+          // 下一個（更早的）步驟截止日為此步驟開始日的前一個工作日
+          cursorEnd = getPrevOrSameWorkingDay(addCalendarDays(startD, -1), holidayMap);
+        }
+      }
+    }
+
+    // 全部專案重新計算
+    function recalculateAllProjects(forceAll = false) {
+      appState.projects.forEach(proj => recalculateProjectSchedule(proj, forceAll));
+    }
+
+    /**
+     * ============================================================================
+     * 預設範例資料與 LocalStorage 持久化
+     * ============================================================================
+     */
+
+    function generateId(prefix = 'id') {
+      return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    }
+
+    function createDemoData() {
+      const todayStr = formatDateStr(new Date());
+      // 設定兩個貼近實務的範例專案，日期動態相對於今天，確保打開畫面甘特圖視覺效果極佳
+      const p1Deadline = addCalendarDays(todayStr, 18);
+      const p2Deadline = addCalendarDays(todayStr, 25);
+
+      // 建立 2 個範例休假日 (落在未來 7 天與 15 天附近的平日)
+      let hol1 = addCalendarDays(todayStr, 6);
+      while (isWeekend(hol1)) hol1 = addCalendarDays(hol1, 1);
+      let hol2 = addCalendarDays(todayStr, 14);
+      while (isWeekend(hol2)) hol2 = addCalendarDays(hol2, 1);
+
+      appState.holidays = [
+        { date: hol1, name: '國定補假 / 彈性休假' },
+        { date: hol2, name: '公司年度教育訓練休假日' }
+      ];
+
+      appState.projects = [
+        {
+          id: generateId('proj'),
+          name: 'Q4 品牌官網改版上線',
+          color: '#4f46e5',
+          finalDeadline: p1Deadline,
+          collapsed: false,
+          steps: [
+            { id: generateId('step'), name: '競品分析與網站架構企劃 (IA)', workingDays: 3, startDate: '', endDate: '', isManual: false },
+            { id: generateId('step'), name: 'UI/UX 視覺設計與原型確認', workingDays: 4, startDate: '', endDate: '', isManual: false },
+            { id: generateId('step'), name: '前端切版與互動動畫開發', workingDays: 5, startDate: '', endDate: '', isManual: false },
+            { id: generateId('step'), name: 'QA 跨裝置測試與正式環境部署', workingDays: 2, startDate: '', endDate: '', isManual: false },
+          ]
+        },
+        {
+          id: generateId('proj'),
+          name: '年度新品發表會籌備',
+          color: '#059669',
+          finalDeadline: p2Deadline,
+          collapsed: false,
+          steps: [
+            { id: generateId('step'), name: '活動主視覺與邀請函設計', workingDays: 3, startDate: '', endDate: '', isManual: false },
+            { id: generateId('step'), name: '媒體公關名單確認與邀約', workingDays: 4, startDate: '', endDate: '', isManual: false },
+            { id: generateId('step'), name: '發表會簡報與產品 Demo 腳本', workingDays: 4, startDate: '', endDate: '', isManual: false },
+            { id: generateId('step'), name: '場地硬體進場與總彩排', workingDays: 2, startDate: '', endDate: '', isManual: false },
+          ]
+        }
+      ];
+
+      recalculateAllProjects(true);
+      saveState();
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+      } catch (e) {
+        console.error('儲存資料失敗:', e);
+      }
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.projects)) {
+            appState = {
+              projects: parsed.projects,
+              holidays: Array.isArray(parsed.holidays) ? parsed.holidays : [],
+              zoomMode: parsed.zoomMode || 'day',
+              layoutMode: parsed.layoutMode || 'split',
+            };
+            return;
+          }
+        }
+      } catch (e) {
+        console.error('讀取儲存資料失敗:', e);
+      }
+      // 若無資料則載入預設範例
+      createDemoData();
+    }
+
+    /**
+     * ============================================================================
+     * UI 通知與自訂確認對話框
+     * ============================================================================
+     */
+
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      const toast = document.createElement('div');
+      const styles = {
+        success: 'bg-emerald-900/95 text-white border-emerald-700',
+        warning: 'bg-amber-900/95 text-white border-amber-700',
+        error: 'bg-rose-900/95 text-white border-rose-700',
+        info: 'bg-slate-900/95 text-white border-slate-700'
+      };
+      const icons = {
+        success: 'check-circle-2',
+        warning: 'alert-circle',
+        error: 'x-circle',
+        info: 'info'
+      };
+
+      toast.className = `pointer-events-auto flex items-center gap-2.5 px-4 py-2.5 rounded-xl shadow-xl border text-xs font-medium backdrop-blur-sm transition-all duration-300 translate-y-2 opacity-0 ${styles[type] || styles.info}`;
+      toast.innerHTML = `<i data-lucide="${icons[type] || 'info'}" class="w-4 h-4 shrink-0"></i><span>${escapeHtml(message)}</span>`;
+      container.appendChild(toast);
+      lucide.createIcons({ nodes: [toast] });
+
+      requestAnimationFrame(() => {
+        toast.classList.remove('translate-y-2', 'opacity-0');
+      });
+
+      setTimeout(() => {
+        toast.classList.add('translate-y-2', 'opacity-0');
+        setTimeout(() => toast.remove(), 300);
+      }, 2800);
+    }
+
+    function showConfirmDialog(title, message, onConfirm) {
+      const modal = document.getElementById('confirmModal');
+      document.getElementById('confirmTitle').textContent = title;
+      document.getElementById('confirmMessage').textContent = message;
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+
+      const btnOk = document.getElementById('btnConfirmOk');
+      const btnCancel = document.getElementById('btnConfirmCancel');
+
+      const cleanup = () => {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+        btnOk.onclick = null;
+        btnCancel.onclick = null;
+      };
+
+      btnCancel.onclick = cleanup;
+      btnOk.onclick = () => {
+        cleanup();
+        onConfirm();
+      };
+    }
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    // 將 Hex 色碼轉為帶透明度的 RGBA
+    function hexToRgba(hex, alpha = 1) {
+      const cleanHex = hex.replace('#', '');
+      const bigint = parseInt(cleanHex, 16);
+      const r = (bigint >> 16) & 255;
+      const g = (bigint >> 8) & 255;
+      const b = bigint & 255;
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+
+    /**
+     * ============================================================================
+     * 渲染左側/上方：專案與步驟逆推排程表格
+     * ============================================================================
+     */
+
+    function renderStats() {
+      const totalProjects = appState.projects.length;
+      const totalSteps = appState.projects.reduce((acc, p) => acc + p.steps.length, 0);
+      const totalHolidays = appState.holidays.length;
+
+      document.getElementById('statProjects').textContent = totalProjects;
+      document.getElementById('statSteps').textContent = totalSteps;
+      document.getElementById('statHolidays').textContent = `${totalHolidays} 天`;
+      document.getElementById('holidayBadgeCount').textContent = totalHolidays;
+    }
+
+    function renderProjectsEditor() {
+      const container = document.getElementById('projectsListContainer');
+      renderStats();
+
+      if (appState.projects.length === 0) {
+        container.innerHTML = `
+          <div class="bg-white rounded-2xl border-2 border-dashed border-slate-200 p-8 text-center flex flex-col items-center justify-center gap-3">
+            <div class="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+              <i data-lucide="folder-plus" class="w-6 h-6"></i>
+            </div>
+            <div>
+              <h3 class="text-sm font-bold text-slate-800">尚無任何專案項目</h3>
+              <p class="text-xs text-slate-500 mt-1">點擊上方「新增專案項目」建立您的第一個逆推排程，或載入範例專案。</p>
+            </div>
+            <div class="flex gap-2 mt-1">
+              <button onclick="addNewProject()" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 cursor-pointer">
+                + 新增專案項目
+              </button>
+              <button onclick="createDemoData(); renderAll();" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200 cursor-pointer">
+                載入範例
+              </button>
+            </div>
+          </div>
+        `;
+        lucide.createIcons({ nodes: [container] });
+        return;
+      }
+
+      container.innerHTML = appState.projects.map((project, pIndex) => {
+        const hasManualSteps = project.steps.some(s => s.isManual);
+        const totalWorkDays = project.steps.reduce((sum, s) => sum + (parseInt(s.workingDays, 10) || 0), 0);
+        const earliestStart = project.steps.length > 0
+          ? project.steps.reduce((min, s) => (s.startDate && s.startDate < min ? s.startDate : min), project.steps[0].startDate)
+          : '-';
+
+        // 色票選擇按鈕列
+        const colorSwatches = PRESET_COLORS.map(c => `
+          <button type="button"
+            onclick="updateProjectColor('${project.id}', '${c.hex}')"
+            title="${c.name}"
+            class="w-5 h-5 rounded-full border-2 transition-transform hover:scale-110 cursor-pointer ${project.color.toLowerCase() === c.hex.toLowerCase() ? 'border-slate-900 scale-110' : 'border-white shadow-sm'}"
+            style="background-color: ${c.hex};">
+          </button>
+        `).join('');
+
+        // 步驟列 HTML
+        const stepsRowsHtml = project.steps.map((step, sIndex) => {
+          return `
+            <tr class="group border-b border-slate-100 last:border-b-0 hover:bg-slate-50/80 transition-colors">
+              <!-- 序號與上下排序 -->
+              <td class="py-2 pl-3 pr-1 w-12 align-middle">
+                <div class="flex items-center gap-1">
+                  <span class="w-5 h-5 rounded-md text-[11px] font-bold flex items-center justify-center text-white shrink-0"
+                        style="background-color: ${hexToRgba(project.color, Math.max(0.55, 1 - sIndex * 0.08))}">
+                    ${sIndex + 1}
+                  </span>
+                  <div class="flex flex-col opacity-30 group-hover:opacity-100 transition-opacity">
+                    <button type="button" onclick="moveStep('${project.id}', '${step.id}', -1)" ${sIndex === 0 ? 'disabled' : ''} class="text-slate-500 hover:text-indigo-600 disabled:opacity-20 cursor-pointer leading-none">
+                      <i data-lucide="chevron-up" class="w-3 h-3"></i>
+                    </button>
+                    <button type="button" onclick="moveStep('${project.id}', '${step.id}', 1)" ${sIndex === project.steps.length - 1 ? 'disabled' : ''} class="text-slate-500 hover:text-indigo-600 disabled:opacity-20 cursor-pointer leading-none">
+                      <i data-lucide="chevron-down" class="w-3 h-3"></i>
+                    </button>
+                  </div>
+                </div>
+              </td>
+
+              <!-- 步驟名稱 -->
+              <td class="py-2 px-1.5 align-middle min-w-[130px]">
+                <div class="flex items-center gap-1.5">
+                  <input type="text"
+                    value="${escapeHtml(step.name)}"
+                    onchange="updateStepName('${project.id}', '${step.id}', this.value)"
+                    placeholder="輸入步驟名稱..."
+                    class="w-full px-2 py-1 rounded-lg border border-transparent hover:border-slate-200 focus:border-indigo-400 focus:bg-white bg-transparent text-xs font-medium text-slate-800 focus:outline-none transition" />
+                  ${step.isManual ? `<span title="已手動調整日期 (鎖定中)" class="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800">手動</span>` : ''}
+                </div>
+              </td>
+
+              <!-- 所需工作天數 -->
+              <td class="py-2 px-1.5 w-20 align-middle">
+                <div class="relative flex items-center">
+                  <input type="number" min="1" max="180"
+                    value="${step.workingDays}"
+                    onchange="updateStepDays('${project.id}', '${step.id}', this.value)"
+                    class="w-full pl-2 pr-5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-center text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                  <span class="absolute right-1.5 text-[10px] text-slate-400 pointer-events-none">天</span>
+                </div>
+              </td>
+
+              <!-- 開始日 (Start Date) -->
+              <td class="py-2 px-1.5 w-[118px] align-middle">
+                <input type="date"
+                  value="${step.startDate}"
+                  onchange="updateStepDateManual('${project.id}', '${step.id}', 'startDate', this.value)"
+                  class="w-full px-1.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </td>
+
+              <!-- 截止日 (Deadline) -->
+              <td class="py-2 px-1.5 w-[118px] align-middle">
+                <input type="date"
+                  value="${step.endDate}"
+                  onchange="updateStepDateManual('${project.id}', '${step.id}', 'endDate', this.value)"
+                  class="w-full px-1.5 py-1 rounded-lg border ${step.isManual ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200 bg-white'} text-[11px] font-mono font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </td>
+
+              <!-- 刪除步驟 -->
+              <td class="py-2 pl-1 pr-3 w-8 text-right align-middle">
+                <button type="button" onclick="deleteStep('${project.id}', '${step.id}')" title="刪除此步驟"
+                  class="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer">
+                  <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                </button>
+              </td>
+            </tr>
+          `;
+        }).join('');
+
+        return `
+          <div class="bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden transition-all" style="border-left: 5px solid ${project.color};">
+            <!-- 專案卡片標頭 -->
+            <div class="p-3.5 sm:p-4 bg-slate-50/60 border-b border-slate-100 flex flex-col gap-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <!-- 專案名稱與折疊按鈕 -->
+                <div class="flex items-center gap-2 flex-1 min-w-[200px]">
+                  <button type="button" onclick="toggleProjectCollapse('${project.id}')" class="p-1 rounded-lg hover:bg-slate-200/70 text-slate-500 cursor-pointer">
+                    <i data-lucide="${project.collapsed ? 'chevron-right' : 'chevron-down'}" class="w-4 h-4"></i>
+                  </button>
+                  <input type="text"
+                    value="${escapeHtml(project.name)}"
+                    onchange="updateProjectName('${project.id}', this.value)"
+                    placeholder="專案項目名稱..."
+                    class="font-bold text-sm sm:text-base text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none px-1 py-0.5 flex-1" />
+                </div>
+
+                <!-- 專案操作按鈕 -->
+                <div class="flex items-center gap-1.5">
+                  <button type="button"
+                    onclick="recalculateSingleProject('${project.id}')"
+                    title="依 Final Deadline 重新自動回推此專案所有步驟"
+                    class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${hasManualSteps ? 'bg-amber-100 text-amber-900 hover:bg-amber-200' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'}">
+                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                    <span>依 Deadline 逆推</span>
+                  </button>
+                  <button type="button"
+                    onclick="deleteProject('${project.id}')"
+                    title="刪除整個專案項目"
+                    class="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer">
+                    <i data-lucide="trash-2" class="w-4 h-4"></i>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Final Deadline 與代表色設定列 -->
+              <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div class="flex items-center gap-2">
+                  <span class="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 bg-rose-50 px-2.5 py-1 rounded-lg border border-rose-100">
+                    <i data-lucide="flag" class="w-3.5 h-3.5"></i>
+                    Final Deadline
+                  </span>
+                  <input type="date"
+                    value="${project.finalDeadline}"
+                    onchange="updateProjectDeadline('${project.id}', this.value)"
+                    class="px-2.5 py-1 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                </div>
+
+                <!-- 色票選擇器 -->
+                <div class="flex items-center gap-1.5">
+                  <span class="text-[11px] text-slate-400 mr-0.5">代表色</span>
+                  ${colorSwatches}
+                  <label title="自訂色碼" class="w-5 h-5 rounded-full border border-slate-300 overflow-hidden cursor-pointer flex items-center justify-center bg-gradient-to-tr from-pink-500 via-amber-400 to-cyan-500">
+                    <input type="color" value="${project.color}" onchange="updateProjectColor('${project.id}', this.value)" class="opacity-0 w-full h-full cursor-pointer" />
+                  </label>
+                </div>
+              </div>
+
+              <!-- 專案時程摘要小條 -->
+              <div class="flex items-center justify-between text-[11px] text-slate-500 bg-white/80 px-3 py-1.5 rounded-xl border border-slate-200/60">
+                <span>建議最晚啟動日：<strong class="font-mono text-slate-800">${earliestStart || '-'}</strong></span>
+                <span>共 <strong>${project.steps.length}</strong> 步驟 / <strong>${totalWorkDays}</strong> 工作天</span>
+              </div>
+            </div>
+
+            <!-- 步驟明細表格 -->
+            <div class="${project.collapsed ? 'hidden' : 'block'} overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="bg-slate-50/90 border-b border-slate-200/80 text-[11px] font-semibold text-slate-500">
+                    <th class="py-2 pl-3 pr-1">#</th>
+                    <th class="py-2 px-1.5">步驟名稱</th>
+                    <th class="py-2 px-1.5 text-center">工作天</th>
+                    <th class="py-2 px-1.5">開始日</th>
+                    <th class="py-2 px-1.5">截止日 (Deadline)</th>
+                    <th class="py-2 pl-1 pr-3"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${stepsRowsHtml}
+                </tbody>
+              </table>
+
+              <!-- 新增步驟按鈕 -->
+              <div class="p-2.5 bg-slate-50/40 border-t border-slate-100">
+                <button type="button" onclick="addStepToProject('${project.id}')"
+                  class="w-full py-1.5 rounded-xl border border-dashed border-slate-300 hover:border-indigo-400 hover:bg-indigo-50/40 text-xs font-medium text-slate-600 hover:text-indigo-700 flex items-center justify-center gap-1.5 transition cursor-pointer">
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                  <span>新增步驟</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      lucide.createIcons({ nodes: [container] });
+    }
+
+    /**
+     * ============================================================================
+     * 渲染右側/下方：視覺化甘特圖時間軸 (Gantt Chart Engine)
+     * ============================================================================
+     */
+
+    // 計算甘特圖顯示的起訖日期範圍
+    function getGanttDateRange() {
+      const todayStr = formatDateStr(new Date());
+      let minDate = addCalendarDays(todayStr, -5);
+      let maxDate = addCalendarDays(todayStr, 25);
+
+      appState.projects.forEach(p => {
+        if (p.finalDeadline) {
+          const dAfter = addCalendarDays(p.finalDeadline, 6);
+          const dBefore = addCalendarDays(p.finalDeadline, -10);
+          if (dAfter > maxDate) maxDate = dAfter;
+          if (dBefore < minDate) minDate = dBefore;
+        }
+        p.steps.forEach(s => {
+          if (s.startDate) {
+            const sBefore = addCalendarDays(s.startDate, -5);
+            if (sBefore < minDate) minDate = sBefore;
+          }
+          if (s.endDate) {
+            const eAfter = addCalendarDays(s.endDate, 5);
+            if (eAfter > maxDate) maxDate = eAfter;
+          }
+        });
+      });
+
+      const totalDays = diffCalendarDays(minDate, maxDate) + 1;
+      const dates = [];
+      for (let i = 0; i < totalDays; i++) {
+        dates.push(addCalendarDays(minDate, i));
+      }
+      return { minDate, maxDate, totalDays, dates };
+    }
+
+    function renderGanttChart() {
+      const wrapper = document.getElementById('ganttCanvasWrapper');
+      const { minDate, totalDays, dates } = getGanttDateRange();
+      const holidayMap = getHolidayMap();
+      const todayStr = formatDateStr(new Date());
+
+      // 欄位寬度設定 (日檢視 vs 週檢視)
+      const colWidth = appState.zoomMode === 'day' ? 42 : 22;
+      const leftColWidth = window.innerWidth < 640 ? 155 : 220;
+      const timelineWidth = totalDays * colWidth;
+      const totalWidth = leftColWidth + timelineWidth;
+
+      // 產生月份分組標頭
+      const monthGroups = [];
+      dates.forEach(dStr => {
+        const ym = dStr.substring(0, 7).replace('-', ' 年 ') + ' 月';
+        if (monthGroups.length === 0 || monthGroups[monthGroups.length - 1].label !== ym) {
+          monthGroups.push({ label: ym, count: 1 });
+        } else {
+          monthGroups[monthGroups.length - 1].count++;
+        }
+      });
+
+      const monthHeaderHtml = monthGroups.map(mg => `
+        <div class="shrink-0 border-r border-slate-200 px-2 py-1 text-[11px] font-bold text-slate-600 bg-slate-100/80 truncate"
+             style="width: ${mg.count * colWidth}px;">
+          ${mg.label}
+        </div>
+      `).join('');
+
+      // 產生每日刻度標頭
+      const dayHeaderHtml = dates.map(dStr => {
+        const dayNum = dStr.slice(8, 10);
+        const wk = getWeekdayShort(dStr);
+        const isToday = dStr === todayStr;
+        const isHol = holidayMap.has(dStr);
+        const isWknd = isWeekend(dStr);
+
+        let bgClass = 'bg-white text-slate-700';
+        if (isToday) bgClass = 'bg-rose-600 text-white font-bold';
+        else if (isHol) bgClass = 'bg-amber-100/90 text-amber-900 font-semibold';
+        else if (isWknd) bgClass = 'bg-slate-100/90 text-slate-400';
+
+        const titleTip = isHol ? `${dStr} (${holidayMap.get(dStr)})` : `${dStr} (週${wk})`;
+
+        return `
+          <div title="${escapeHtml(titleTip)}"
+               class="shrink-0 border-r border-slate-200/80 flex flex-col items-center justify-center py-1 select-none ${bgClass}"
+               style="width: ${colWidth}px;">
+            <span class="text-[11px] leading-tight">${dayNum}</span>
+            ${appState.zoomMode === 'day' ? `<span class="text-[9px] leading-tight opacity-80">${wk}</span>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      // 產生背景網格線 (週末/假日斜線 + 今天垂直紅線)
+      const gridColumnsHtml = dates.map(dStr => {
+        const isHol = holidayMap.has(dStr);
+        const isWknd = isWeekend(dStr);
+        const isToday = dStr === todayStr;
+
+        let cellClass = 'border-r border-slate-100';
+        if (isHol) cellClass += ' holiday-hatch';
+        else if (isWknd) cellClass += ' weekend-hatch';
+
+        return `
+          <div class="shrink-0 h-full relative ${cellClass}" style="width: ${colWidth}px;">
+            ${isToday ? `<div class="absolute inset-y-0 left-1/2 -translate-x-1/2 w-[2px] bg-rose-500 z-20 pointer-events-none"></div>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      // 若沒有專案
+      if (appState.projects.length === 0) {
+        wrapper.innerHTML = `
+          <div class="p-12 text-center text-slate-400 text-sm">
+            新增專案項目與步驟後，此處將即時呈現視覺化甘特圖時間軸
+          </div>
+        `;
+        return;
+      }
+
+      // 產生專案群組與步驟橫條列
+      const rowsHtml = appState.projects.map(project => {
+        // 計算 Final Deadline 旗標位置
+        const dlOffsetDays = diffCalendarDays(minDate, project.finalDeadline);
+        const dlLeftPx = (dlOffsetDays + 1) * colWidth;
+        const showDeadlineLine = dlOffsetDays >= 0 && dlOffsetDays < totalDays;
+
+        // 專案群組標題列
+        const projectHeaderRow = `
+          <div class="flex items-stretch border-b border-slate-200 bg-slate-50/90 h-9 relative">
+            <!-- 左側固定專案名稱 -->
+            <div class="sticky left-0 z-30 shrink-0 bg-slate-50 border-r border-slate-200 px-3 flex items-center justify-between gap-2 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.06)]"
+                 style="width: ${leftColWidth}px;">
+              <div class="flex items-center gap-2 truncate">
+                <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color: ${project.color};"></span>
+                <span class="text-xs font-bold text-slate-800 truncate">${escapeHtml(project.name)}</span>
+              </div>
+              <span class="text-[10px] font-mono text-slate-500 shrink-0 hidden sm:inline">${project.finalDeadline.slice(5)}</span>
+            </div>
+
+            <!-- 右側時間軸軌道 (顯示專案總區間摘要條與 Deadline 標記) -->
+            <div class="relative flex-1 flex items-center" style="width: ${timelineWidth}px;">
+              ${showDeadlineLine ? `
+                <div class="absolute top-0 bottom-0 z-20 pointer-events-none flex flex-col items-center"
+                     style="left: ${dlLeftPx}px; transform: translateX(-50%);">
+                  <div class="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold whitespace-nowrap shadow-sm mt-0.5 flex items-center gap-0.5">
+                    <span>DDL ${project.finalDeadline.slice(5)}</span>
+                  </div>
+                  <div class="w-[2px] flex-1 bg-rose-500/80"></div>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        `;
+
+        if (project.collapsed) return projectHeaderRow;
+
+        // 每個步驟獨立一列 (色塊分列)
+        const stepRows = project.steps.map((step, sIdx) => {
+          const startOffset = diffCalendarDays(minDate, step.startDate);
+          const spanDays = Math.max(1, diffCalendarDays(step.startDate, step.endDate) + 1);
+          const barLeft = startOffset * colWidth + 2;
+          const barWidth = Math.max(colWidth - 4, spanDays * colWidth - 4);
+
+          // 依步驟順序給予細微色調層次
+          const barOpacity = Math.max(0.68, 1 - sIdx * 0.06);
+          const barBg = hexToRgba(project.color, barOpacity);
+
+          return `
+            <div class="flex items-stretch border-b border-slate-100 hover:bg-indigo-50/20 h-11 relative group">
+              <!-- 左側固定步驟名稱 -->
+              <div class="sticky left-0 z-30 shrink-0 bg-white group-hover:bg-slate-50 border-r border-slate-200 px-3 flex items-center justify-between gap-1.5 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.06)]"
+                   style="width: ${leftColWidth}px;">
+                <div class="flex items-center gap-1.5 truncate">
+                  <span class="text-[10px] font-bold text-slate-400 w-4 shrink-0">${sIdx + 1}.</span>
+                  <span class="text-xs text-slate-700 truncate font-medium" title="${escapeHtml(step.name)}">${escapeHtml(step.name)}</span>
+                </div>
+                <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold shrink-0">${step.workingDays}d</span>
+              </div>
+
+              <!-- 右側時間軸軌道與可拖曳色塊 -->
+              <div class="relative flex-1 flex items-center" style="width: ${timelineWidth}px;">
+                <!-- 專案 Final Deadline 垂直參考線 -->
+                ${showDeadlineLine ? `
+                  <div class="absolute top-0 bottom-0 w-[2px] bg-rose-400/50 border-r border-dashed border-rose-500 z-10 pointer-events-none"
+                       style="left: ${dlLeftPx}px;"></div>
+                ` : ''}
+
+                <!-- 甘特圖步驟色塊 (支援拖曳移動 + 左右邊緣拉動縮放 + 點擊開啟編輯) -->
+                <div class="gantt-bar absolute top-1.5 bottom-1.5 rounded-lg text-white flex items-center justify-between px-2 shadow-sm cursor-grab z-20 overflow-hidden"
+                     data-project-id="${project.id}"
+                     data-step-id="${step.id}"
+                     style="left: ${barLeft}px; width: ${barWidth}px; background-color: ${barBg}; border: 1px solid ${project.color};">
+
+                  <!-- 左側拉動調整手把 -->
+                  <div class="resize-handle resize-left absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize hover:bg-black/25 flex items-center justify-center"
+                       data-action="resize-left">
+                    <div class="w-0.5 h-3 bg-white/80 rounded-full"></div>
+                  </div>
+
+                  <!-- 色塊內文字資訊 -->
+                  <div class="flex items-center gap-1.5 truncate pointer-events-none pl-1">
+                    ${step.isManual ? `<i data-lucide="lock" class="w-2.5 h-2.5 shrink-0 opacity-90"></i>` : ''}
+                    <span class="text-[11px] font-semibold truncate drop-shadow-sm">
+                      ${escapeHtml(step.name)}
+                    </span>
+                    <span class="text-[10px] opacity-90 font-mono shrink-0">
+                      (${step.startDate.slice(5)}~${step.endDate.slice(5)})
+                    </span>
+                  </div>
+
+                  <!-- 右側拉動調整手把 -->
+                  <div class="resize-handle resize-right absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize hover:bg-black/25 flex items-center justify-center"
+                       data-action="resize-right">
+                    <div class="w-0.5 h-3 bg-white/80 rounded-full"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        return projectHeaderRow + stepRows;
+      }).join('');
+
+      wrapper.style.width = `${totalWidth}px`;
+      wrapper.innerHTML = `
+        <!-- 頂部固定日期標頭 (Sticky Top) -->
+        <div class="sticky top-0 z-30 flex bg-white border-b border-slate-200 shadow-xs">
+          <!-- 左上角交叉固定欄 -->
+          <div class="sticky left-0 z-40 shrink-0 bg-slate-100 border-r border-slate-200 px-3 flex items-center justify-between shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+               style="width: ${leftColWidth}px;">
+            <span class="text-xs font-bold text-slate-700">專案 / 步驟名稱</span>
+            <span class="text-[10px] text-slate-500">工期</span>
+          </div>
+          <!-- 右側月份與日期雙層標頭 -->
+          <div class="flex flex-col" style="width: ${timelineWidth}px;">
+            <div class="flex border-b border-slate-200">${monthHeaderHtml}</div>
+            <div class="flex">${dayHeaderHtml}</div>
+          </div>
+        </div>
+
+        <!-- 主體區：底層背景網格 + 上層任務列 -->
+        <div class="relative">
+          <!-- 底層背景網格 (週末/假日斜線網底) -->
+          <div class="absolute inset-0 flex pointer-events-none" style="padding-left: ${leftColWidth}px;">
+            ${gridColumnsHtml}
+          </div>
+
+          <!-- 上層任務列 -->
+          <div class="relative z-10">
+            ${rowsHtml}
+          </div>
+        </div>
+      `;
+
+      lucide.createIcons({ nodes: [wrapper] });
+      bindGanttBarInteractions(colWidth);
+    }
+
+    // 捲動甘特圖至「今天」位置
+    function scrollGanttToToday() {
+      const container = document.getElementById('ganttScrollContainer');
+      const { minDate } = getGanttDateRange();
+      const todayStr = formatDateStr(new Date());
+      const colWidth = appState.zoomMode === 'day' ? 42 : 22;
+      const offsetDays = diffCalendarDays(minDate, todayStr);
+      const targetX = Math.max(0, offsetDays * colWidth - container.clientWidth / 3);
+      container.scrollTo({ left: targetX, behavior: 'smooth' });
+    }
+
+    /**
+     * ============================================================================
+     * 甘特圖視覺化拖曳與拉動縮放引擎 (支援滑鼠與觸控)
+     * ============================================================================
+     */
+
+    function bindGanttBarInteractions(colWidth) {
+      const bars = document.querySelectorAll('.gantt-bar');
+      bars.forEach(bar => {
+        bar.addEventListener('pointerdown', (e) => {
+          // 僅處理主按鈕
+          if (e.button !== 0 && e.pointerType === 'mouse') return;
+          e.stopPropagation();
+
+          const projectId = bar.dataset.projectId;
+          const stepId = bar.dataset.stepId;
+          const project = appState.projects.find(p => p.id === projectId);
+          if (!project) return;
+          const step = project.steps.find(s => s.id === stepId);
+          if (!step) return;
+
+          // 判斷是拖曳整體移動，還是拉動左/右邊緣調整日期
+          const actionTarget = e.target.closest('[data-action]');
+          const mode = actionTarget ? actionTarget.dataset.action : 'move';
+
+          bar.setPointerCapture(e.pointerId);
+          bar.classList.add('dragging');
+
+          dragState = {
+            pointerId: e.pointerId,
+            barEl: bar,
+            mode,
+            project,
+            step,
+            startX: e.clientX,
+            origStartDate: step.startDate,
+            origEndDate: step.endDate,
+            origLeftPx: parseFloat(bar.style.left),
+            origWidthPx: parseFloat(bar.style.width),
+            colWidth,
+            hasMoved: false,
+            previewStartDate: step.startDate,
+            previewEndDate: step.endDate,
+          };
+
+          updateDragTooltip(e.clientX, e.clientY);
+        });
+
+        bar.addEventListener('pointermove', (e) => {
+          if (!dragState || dragState.pointerId !== e.pointerId) return;
+          const deltaPx = e.clientX - dragState.startX;
+          if (Math.abs(deltaPx) > 3) {
+            dragState.hasMoved = true;
+          }
+
+          // 日期吸附 (Snap-to-day)
+          const deltaDays = Math.round(deltaPx / dragState.colWidth);
+          const { mode, origStartDate, origEndDate, origLeftPx, origWidthPx, colWidth: cw } = dragState;
+
+          if (mode === 'move') {
+            dragState.previewStartDate = addCalendarDays(origStartDate, deltaDays);
+            dragState.previewEndDate = addCalendarDays(origEndDate, deltaDays);
+            dragState.barEl.style.left = `${origLeftPx + deltaDays * cw}px`;
+          } else if (mode === 'resize-left') {
+            let newStart = addCalendarDays(origStartDate, deltaDays);
+            if (newStart > origEndDate) newStart = origEndDate;
+            const actualDelta = diffCalendarDays(origStartDate, newStart);
+            dragState.previewStartDate = newStart;
+            dragState.previewEndDate = origEndDate;
+            dragState.barEl.style.left = `${origLeftPx + actualDelta * cw}px`;
+            dragState.barEl.style.width = `${Math.max(cw - 4, origWidthPx - actualDelta * cw)}px`;
+          } else if (mode === 'resize-right') {
+            let newEnd = addCalendarDays(origEndDate, deltaDays);
+            if (newEnd < origStartDate) newEnd = origStartDate;
+            const actualDelta = diffCalendarDays(origEndDate, newEnd);
+            dragState.previewStartDate = origStartDate;
+            dragState.previewEndDate = newEnd;
+            dragState.barEl.style.width = `${Math.max(cw - 4, origWidthPx + actualDelta * cw)}px`;
+          }
+
+          updateDragTooltip(e.clientX, e.clientY);
+        });
+
+        const endDrag = (e) => {
+          if (!dragState || dragState.pointerId !== e.pointerId) return;
+          const ds = dragState;
+          ds.barEl.releasePointerCapture(e.pointerId);
+          ds.barEl.classList.remove('dragging');
+          document.getElementById('dragTooltip').classList.add('hidden');
+          dragState = null;
+
+          if (!ds.hasMoved) {
+            // 若只是點擊而未拖曳，開啟快速編輯彈窗
+            openStepQuickModal(ds.project.id, ds.step.id);
+            return;
+          }
+
+          // 套用拖曳後的起訖日期，並標記為手動調整
+          if (ds.previewStartDate !== ds.origStartDate || ds.previewEndDate !== ds.origEndDate) {
+            const holidayMap = getHolidayMap();
+            ds.step.startDate = ds.previewStartDate;
+            ds.step.endDate = ds.previewEndDate;
+            ds.step.workingDays = countWorkingDaysBetween(ds.step.startDate, ds.step.endDate, holidayMap);
+            ds.step.isManual = true;
+
+            saveState();
+            renderAll();
+            showToast(`已更新「${ds.step.name}」排程 (${ds.step.startDate} ~ ${ds.step.endDate})`, 'success');
+          }
+        };
+
+        bar.addEventListener('pointerup', endDrag);
+        bar.addEventListener('pointercancel', endDrag);
+      });
+    }
+
+    function updateDragTooltip(clientX, clientY) {
+      if (!dragState) return;
+      const tooltip = document.getElementById('dragTooltip');
+      const holidayMap = getHolidayMap();
+      const workDays = countWorkingDaysBetween(dragState.previewStartDate, dragState.previewEndDate, holidayMap);
+
+      document.getElementById('dragTooltipTitle').textContent = dragState.step.name;
+      document.getElementById('dragTooltipDates').textContent = `${dragState.previewStartDate} (週${getWeekdayShort(dragState.previewStartDate)}) → ${dragState.previewEndDate} (週${getWeekdayShort(dragState.previewEndDate)})`;
+      document.getElementById('dragTooltipDays').textContent = `涵蓋 ${workDays} 個工作日（自動排除週末/休假）`;
+
+      tooltip.classList.remove('hidden');
+      tooltip.style.left = `${Math.min(window.innerWidth - 260, clientX + 14)}px`;
+      tooltip.style.top = `${Math.max(10, clientY - 68)}px`;
+    }
+
+    /**
+     * ============================================================================
+     * 專案與步驟 CRUD 操作函式
+     * ============================================================================
+     */
+
+    function addNewProject() {
+      const todayStr = formatDateStr(new Date());
+      const defaultDeadline = addCalendarDays(todayStr, 14);
+      const colorObj = PRESET_COLORS[appState.projects.length % PRESET_COLORS.length];
+
+      const newProj = {
+        id: generateId('proj'),
+        name: `新專案項目 #${appState.projects.length + 1}`,
+        color: colorObj.hex,
+        finalDeadline: defaultDeadline,
+        collapsed: false,
+        steps: [
+          { id: generateId('step'), name: '需求確認與規劃', workingDays: 2, startDate: '', endDate: '', isManual: false },
+          { id: generateId('step'), name: '執行與製作開發', workingDays: 4, startDate: '', endDate: '', isManual: false },
+          { id: generateId('step'), name: '驗收與最終交付', workingDays: 2, startDate: '', endDate: '', isManual: false },
+        ]
+      };
+
+      recalculateProjectSchedule(newProj, true);
+      appState.projects.push(newProj);
+      saveState();
+      renderAll();
+      showToast('已新增專案項目並自動逆推排程', 'success');
+    }
+
+    function deleteProject(projectId) {
+      const proj = appState.projects.find(p => p.id === projectId);
+      if (!proj) return;
+      showConfirmDialog('刪除專案項目', `確定要刪除「${proj.name}」及其所有步驟嗎？此動作無法復原。`, () => {
+        appState.projects = appState.projects.filter(p => p.id !== projectId);
+        saveState();
+        renderAll();
+        showToast('已刪除專案項目', 'info');
+      });
+    }
+
+    function toggleProjectCollapse(projectId) {
+      const proj = appState.projects.find(p => p.id === projectId);
+      if (!proj) return;
+      proj.collapsed = !proj.collapsed;
+      saveState();
+      renderAll();
+    }
+
+    function updateProjectName(projectId, newName) {
+      const proj = appState.projects.find(p => p.id === projectId);
+      if (!proj) return;
+      proj.name = newName.trim() || '未命名專案';
+      saveState();
+      renderGanttChart();
+    }
+
+    function updateProjectColor(projectId, newColor) {
+      const proj = appState.projects.find(p => p.id === projectId);
+      if (!proj) return;
+      proj.color = newColor;
+      saveState();
+      renderAll();
+    }
+
+    function updateProjectDeadline(projectId, newDeadline) {
+      if (!newDeadline) return;
+      const proj = appState.projects.find(p => p.id === projectId);
+      if (!proj) return;
+      proj.finalDeadline = newDeadline;
+      recalculateProjectSchedule(proj, false);
+      saveState();
+      renderAll();
+      showToast(`已依新截止日 (${newDeadline}) 重新逆推排程`, 'success');
+    }
+
+    function recalculateSingleProject(projectId) {
+      const proj = appState.projects.find(p => p.id === projectId);
+      if (!proj) return;
+      recalculateProjectSchedule(proj, true);
+      saveState();
+      renderAll();
+      showToast(`已依 Final Deadline 完整重算「${proj.name}」`, 'success');
+    }
+
+    function addStepToProject(projectId) {
+      const proj = appState.projects.find(p => p.id === projectId);
+      if (!proj) return;
+      proj.steps.push({
+        id: generateId('step'),
+        name: `步驟 ${proj.steps.length + 1}`,
+        workingDays: 2,
+        startDate: '',
+        endDate: '',
+        isManual: false
+      });
+      recalculateProjectSchedule(proj, false);
+      saveState();
+      renderAll();
+    }
+
+    function deleteStep(projectId, stepId) {
+      const proj = appState.projects.find(p => p.id === projectId);
+      if (!proj) return;
+      proj.steps = proj.steps.filter(s => s.id !== stepId);
+      recalculateProjectSchedule(proj, false);
+      saveState();
+      renderAll();
+    }
+
+    function moveStep(projectId, stepId, direction) {
+      const proj = appState.projects.find(p => p.id === projectId);
+      if (!proj) return;
+      const idx = proj.steps.findIndex(s => s.id === stepId);
+      const targetIdx = idx + direction;
+      if (idx < 0 || targetIdx < 0 || targetIdx >= proj.steps.length) return;
+
+      const temp = proj.steps[idx];
+      proj.steps[idx] = proj.steps[targetIdx];
+      proj.steps[targetIdx] = temp;
+
+      recalculateProjectSchedule(proj, false);
+      saveState();
+      renderAll();
+    }
+
+    function updateStepName(projectId, stepId, newName) {
+      const proj = appState.projects.find(p => p.id === projectId);
+      const step = proj?.steps.find(s => s.id === stepId);
+      if (!step) return;
+      step.name = newName.trim() || '未命名步驟';
+      saveState();
+      renderGanttChart();
+    }
+
+    function updateStepDays(projectId, stepId, newDaysVal) {
+      const proj = appState.projects.find(p => p.id === projectId);
+      const step = proj?.steps.find(s => s.id === stepId);
+      if (!step) return;
+      const days = Math.max(1, parseInt(newDaysVal, 10) || 1);
+      step.workingDays = days;
+
+      if (step.isManual && step.endDate) {
+        // 若原本為手動調整，維持截止日並依新工作天數往前推算開始日
+        step.startDate = calcStartDateBackward(step.endDate, days);
+      }
+      recalculateProjectSchedule(proj, false);
+      saveState();
+      renderAll();
+    }
+
+    function updateStepDateManual(projectId, stepId, field, newDateVal) {
+      if (!newDateVal) return;
+      const proj = appState.projects.find(p => p.id === projectId);
+      const step = proj?.steps.find(s => s.id === stepId);
+      if (!step) return;
+
+      const holidayMap = getHolidayMap();
+      if (field === 'startDate') {
+        step.startDate = newDateVal;
+        if (step.startDate > step.endDate) {
+          step.endDate = step.startDate;
+        }
+      } else if (field === 'endDate') {
+        step.endDate = newDateVal;
+        if (step.endDate < step.startDate) {
+          step.startDate = step.endDate;
+        }
+      }
+
+      step.workingDays = countWorkingDaysBetween(step.startDate, step.endDate, holidayMap);
+      step.isManual = true;
+      recalculateProjectSchedule(proj, false);
+      saveState();
+      renderAll();
+      showToast(`已手動修改「${step.name}」日期並鎖定該步驟`, 'info');
+    }
+
+    /**
+     * ============================================================================
+     * 快速編輯彈窗邏輯 (點擊甘特圖色塊開啟)
+     * ============================================================================
+     */
+
+    function openStepQuickModal(projectId, stepId) {
+      const proj = appState.projects.find(p => p.id === projectId);
+      const step = proj?.steps.find(s => s.id === stepId);
+      if (!proj || !step) return;
+
+      quickEditTarget = { projectId, stepId };
+      document.getElementById('qmColorDot').style.backgroundColor = proj.color;
+      document.getElementById('qmStepName').value = step.name;
+      document.getElementById('qmStartDate').value = step.startDate;
+      document.getElementById('qmEndDate').value = step.endDate;
+      updateQuickModalDaysPreview();
+
+      const modal = document.getElementById('stepQuickModal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeStepQuickModal() {
+      const modal = document.getElementById('stepQuickModal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      quickEditTarget = { projectId: null, stepId: null };
+    }
+
+    function updateQuickModalDaysPreview() {
+      const s = document.getElementById('qmStartDate').value;
+      const e = document.getElementById('qmEndDate').value;
+      const display = document.getElementById('qmWorkingDaysDisplay');
+      if (!s || !e || s > e) {
+        display.textContent = '日期區間無效';
+        display.className = 'font-bold text-rose-600 text-sm';
+        return;
+      }
+      const days = countWorkingDaysBetween(s, e);
+      display.textContent = `${days} 個工作日`;
+      display.className = 'font-bold text-indigo-700 text-sm';
+    }
+
+    /**
+     * ============================================================================
+     * 休假日管理彈窗邏輯
+     * ============================================================================
+     */
+
+    function openHolidayModal() {
+      const modal = document.getElementById('holidayModal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+      renderHolidayList();
+    }
+
+    function closeHolidayModal() {
+      const modal = document.getElementById('holidayModal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      recalculateAllProjects(false);
+      saveState();
+      renderAll();
+    }
+
+    function renderHolidayList() {
+      const container = document.getElementById('holidayListContainer');
+      const sorted = [...appState.holidays].sort((a, b) => a.date.localeCompare(b.date));
+
+      if (sorted.length === 0) {
+        container.innerHTML = `
+          <div class="text-center py-6 text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+            目前尚未設定任何自訂休假日（系統仍會自動跳過週六與週日）
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = sorted.map(h => `
+        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-amber-50/60 border border-amber-200/70">
+          <div class="flex items-center gap-3">
+            <span class="font-mono text-xs font-bold text-amber-900 bg-white px-2.5 py-1 rounded-lg border border-amber-200">
+              ${h.date} (週${getWeekdayShort(h.date)})
+            </span>
+            <span class="text-xs font-medium text-slate-700">${escapeHtml(h.name)}</span>
+          </div>
+          <button type="button" onclick="removeHoliday('${h.date}')" title="刪除此休假日"
+            class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer">
+            <i data-lucide="trash-2" class="w-4 h-4"></i>
+          </button>
+        </div>
+      `).join('');
+
+      lucide.createIcons({ nodes: [container] });
+    }
+
+    function addHolidayRange() {
+      const startVal = document.getElementById('holStartDate').value;
+      const endVal = document.getElementById('holEndDate').value || startVal;
+      const nameVal = document.getElementById('holName').value.trim() || '自訂休假日';
+
+      if (!startVal) {
+        showToast('請先選擇休假起始日期', 'warning');
+        return;
+      }
+      if (endVal < startVal) {
+        showToast('結束日期不可早於起始日期', 'warning');
+        return;
+      }
+
+      const existingMap = new Map(appState.holidays.map(h => [h.date, h]));
+      let curr = startVal;
+      let addedCount = 0;
+
+      while (curr <= endVal && addedCount < 90) {
+        existingMap.set(curr, { date: curr, name: nameVal });
+        curr = addCalendarDays(curr, 1);
+        addedCount++;
+      }
+
+      appState.holidays = Array.from(existingMap.values());
+      document.getElementById('holStartDate').value = '';
+      document.getElementById('holEndDate').value = '';
+      document.getElementById('holName').value = '';
+
+      recalculateAllProjects(false);
+      saveState();
+      renderHolidayList();
+      renderAll();
+      showToast(`已新增 ${addedCount} 天休假日並更新排程`, 'success');
+    }
+
+    function removeHoliday(dateStr) {
+      appState.holidays = appState.holidays.filter(h => h.date !== dateStr);
+      recalculateAllProjects(false);
+      saveState();
+      renderHolidayList();
+      renderAll();
+    }
+
+    /**
+     * ============================================================================
+     * 匯出 CSV / JSON 與 匯入 JSON
+     * ============================================================================
+     */
+
+    function exportToCSV() {
+      const rows = [
+        ['專案名稱', '專案 Final Deadline', '步驟序號', '步驟名稱', '所需工作天', '開始日 (Start Date)', '截止日 (Deadline)', '排程模式']
+      ];
+
+      appState.projects.forEach(p => {
+        p.steps.forEach((s, idx) => {
+          rows.push([
+            `"${p.name.replace(/"/g, '""')}"`,
+            p.finalDeadline,
+            idx + 1,
+            `"${s.name.replace(/"/g, '""')}"`,
+            s.workingDays,
+            s.startDate,
+            s.endDate,
+            s.isManual ? '手動調整' : '自動逆推'
+          ]);
+        });
+      });
+
+      const csvContent = '\uFEFF' + rows.map(r => r.join(',')).join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `逆推專案排程表_${formatDateStr(new Date())}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('已匯出 CSV 排程報表', 'success');
+    }
+
+    function exportToJSON() {
+      const dataStr = JSON.stringify(appState, null, 2);
+      const blob = new Blob([dataStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `甘特圖專案備份_${formatDateStr(new Date())}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('已下載 JSON 備份檔案', 'success');
+    }
+
+    function importFromJSON(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        try {
+          const parsed = JSON.parse(e.target.result);
+          if (!parsed || !Array.isArray(parsed.projects)) {
+            throw new Error('格式不正確');
+          }
+          appState.projects = parsed.projects;
+          appState.holidays = Array.isArray(parsed.holidays) ? parsed.holidays : [];
+          recalculateAllProjects(false);
+          saveState();
+          renderAll();
+          showToast('成功匯入專案備份檔！', 'success');
+        } catch (err) {
+          showToast('匯入失敗：JSON 檔案格式不正確', 'error');
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    /**
+     * ============================================================================
+     * 全域渲染與事件綁定初始化
+     * ============================================================================
+     */
+
+    function applyLayoutAndZoomUI() {
+      const workspace = document.getElementById('mainWorkspace');
+      const editorPane = document.getElementById('editorPane');
+      const btnSplit = document.getElementById('btnLayoutSplit');
+      const btnStack = document.getElementById('btnLayoutStack');
+
+      if (appState.layoutMode === 'stack') {
+        workspace.classList.remove('lg:flex-row');
+        workspace.classList.add('flex-col');
+        editorPane.classList.remove('lg:w-[44%]', 'xl:w-[42%]');
+        btnStack.className = 'px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition cursor-pointer bg-white text-slate-900 shadow-sm';
+        btnSplit.className = 'px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition cursor-pointer text-slate-600 hover:text-slate-900';
+      } else {
+        workspace.classList.add('lg:flex-row');
+        editorPane.classList.add('lg:w-[44%]', 'xl:w-[42%]');
+        btnSplit.className = 'px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition cursor-pointer bg-white text-slate-900 shadow-sm';
+        btnStack.className = 'px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition cursor-pointer text-slate-600 hover:text-slate-900';
+      }
+
+      const btnDay = document.getElementById('btnZoomDay');
+      const btnWeek = document.getElementById('btnZoomWeek');
+      if (appState.zoomMode === 'day') {
+        btnDay.className = 'px-3 py-1 rounded-lg text-xs font-semibold bg-white text-indigo-700 shadow-sm transition cursor-pointer';
+        btnWeek.className = 'px-3 py-1 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 transition cursor-pointer';
+      } else {
+        btnWeek.className = 'px-3 py-1 rounded-lg text-xs font-semibold bg-white text-indigo-700 shadow-sm transition cursor-pointer';
+        btnDay.className = 'px-3 py-1 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 transition cursor-pointer';
+      }
+    }
+
+    function renderAll() {
+      applyLayoutAndZoomUI();
+      renderProjectsEditor();
+      renderGanttChart();
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      loadState();
+      renderAll();
+      lucide.createIcons();
+
+      // 頂部工具列按鈕事件
+      document.getElementById('btnAddProject').addEventListener('click', addNewProject);
+      document.getElementById('btnOpenHolidays').addEventListener('click', openHolidayModal);
+
+      document.getElementById('btnRecalcAll').addEventListener('click', () => {
+        showConfirmDialog('全部重新逆推排程', '確定要解除所有手動調整鎖定，並完全依據各專案的 Final Deadline 重新逆推計算嗎？', () => {
+          recalculateAllProjects(true);
+          saveState();
+          renderAll();
+          showToast('已依各專案 Final Deadline 完整重算所有排程', 'success');
+        });
+      });
+
+      // 視圖切換 (左右分割 / 上下寬版)
+      document.getElementById('btnLayoutSplit').addEventListener('click', () => {
+        appState.layoutMode = 'split';
+        saveState();
+        renderAll();
+      });
+      document.getElementById('btnLayoutStack').addEventListener('click', () => {
+        appState.layoutMode = 'stack';
+        saveState();
+        renderAll();
+      });
+
+      // 日/週檢視縮放
+      document.getElementById('btnZoomDay').addEventListener('click', () => {
+        appState.zoomMode = 'day';
+        saveState();
+        renderAll();
+      });
+      document.getElementById('btnZoomWeek').addEventListener('click', () => {
+        appState.zoomMode = 'week';
+        saveState();
+        renderAll();
+      });
+
+      document.getElementById('btnScrollToday').addEventListener('click', scrollGanttToToday);
+
+      // 資料選單下拉切換
+      const btnDataMenu = document.getElementById('btnDataMenu');
+      const dataDropdown = document.getElementById('dataMenuDropdown');
+      btnDataMenu.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dataDropdown.classList.toggle('hidden');
+      });
+      document.addEventListener('click', () => {
+        dataDropdown.classList.add('hidden');
+      });
+
+      // 匯出 / 匯入 / 範例 / 清空
+      document.getElementById('btnExportCSV').addEventListener('click', exportToCSV);
+      document.getElementById('btnExportJSON').addEventListener('click', exportToJSON);
+      document.getElementById('inputImportJSON').addEventListener('change', (e) => {
+        importFromJSON(e.target.files[0]);
+        e.target.value = '';
+      });
+
+      document.getElementById('btnLoadDemo').addEventListener('click', () => {
+        showConfirmDialog('載入預設範例專案', '這將會覆蓋目前畫面上的專案與休假日設定，確定要載入範例嗎？', () => {
+          createDemoData();
+          renderAll();
+          showToast('已載入預設範例專案', 'success');
+        });
+      });
+
+      document.getElementById('btnClearAll').addEventListener('click', () => {
+        showConfirmDialog('清空所有資料', '確定要清空所有專案項目與休假日設定嗎？', () => {
+          appState.projects = [];
+          appState.holidays = [];
+          saveState();
+          renderAll();
+          showToast('已清空所有資料', 'info');
+        });
+      });
+
+      // 快速編輯彈窗事件
+      document.getElementById('btnCloseQuickModal').addEventListener('click', closeStepQuickModal);
+      document.getElementById('btnCancelQuickModal').addEventListener('click', closeStepQuickModal);
+      document.getElementById('qmStartDate').addEventListener('change', updateQuickModalDaysPreview);
+      document.getElementById('qmEndDate').addEventListener('change', updateQuickModalDaysPreview);
+
+      document.getElementById('btnSaveQuickModal').addEventListener('click', () => {
+        const { projectId, stepId } = quickEditTarget;
+        const proj = appState.projects.find(p => p.id === projectId);
+        const step = proj?.steps.find(s => s.id === stepId);
+        if (!proj || !step) return;
+
+        const newName = document.getElementById('qmStepName').value.trim();
+        const newStart = document.getElementById('qmStartDate').value;
+        const newEnd = document.getElementById('qmEndDate').value;
+
+        if (!newStart || !newEnd || newStart > newEnd) {
+          showToast('開始日不可晚於截止日', 'warning');
+          return;
+        }
+
+        step.name = newName || step.name;
+        step.startDate = newStart;
+        step.endDate = newEnd;
+        step.workingDays = countWorkingDaysBetween(newStart, newEnd);
+        step.isManual = true;
+
+        recalculateProjectSchedule(proj, false);
+        saveState();
+        renderAll();
+        closeStepQuickModal();
+        showToast('已更新步驟排程', 'success');
+      });
+
+      document.getElementById('btnQmResetStep').addEventListener('click', () => {
+        const { projectId, stepId } = quickEditTarget;
+        const proj = appState.projects.find(p => p.id === projectId);
+        const step = proj?.steps.find(s => s.id === stepId);
+        if (!proj || !step) return;
+
+        step.isManual = false;
+        recalculateProjectSchedule(proj, false);
+        saveState();
+        renderAll();
+        closeStepQuickModal();
+        showToast('已解除鎖定並依專案 Deadline 重新逆推', 'success');
+      });
+
+      // 休假日管理彈窗事件
+      document.getElementById('btnCloseHolidayModal').addEventListener('click', closeHolidayModal);
+      document.getElementById('btnDoneHolidayModal').addEventListener('click', closeHolidayModal);
+      document.getElementById('btnAddHoliday').addEventListener('click', addHolidayRange);
+
+      document.getElementById('btnLoadSampleHolidays').addEventListener('click', () => {
+        const todayStr = formatDateStr(new Date());
+        const existingMap = new Map(appState.holidays.map(h => [h.date, h]));
+        // 產生未來 3 天、10 天、20 天附近的 3 個範例連假/休假日
+        [3, 10, 11, 19].forEach((offset, idx) => {
+          let d = addCalendarDays(todayStr, offset);
+          while (isWeekend(d)) d = addCalendarDays(d, 1);
+          existingMap.set(d, { date: d, name: idx === 1 || idx === 2 ? '國定連假範例' : '彈性放假日範例' });
+        });
+        appState.holidays = Array.from(existingMap.values());
+        recalculateAllProjects(false);
+        saveState();
+        renderHolidayList();
+        renderAll();
+        showToast('已載入範例休假日並重算排程', 'success');
+      });
+
+      document.getElementById('btnClearHolidays').addEventListener('click', () => {
+        appState.holidays = [];
+        recalculateAllProjects(false);
+        saveState();
+        renderHolidayList();
+        renderAll();
+        showToast('已清除所有休假日', 'info');
+      });
+
+      // 視窗尺寸變更時更新甘特圖
+      window.addEventListener('resize', () => {
+        renderGanttChart();
+      });
+
+      // 初次載入後自動捲動到今天附近
+      setTimeout(scrollGanttToToday, 120);
+    });
+  </script>
+</body>
+</html>
